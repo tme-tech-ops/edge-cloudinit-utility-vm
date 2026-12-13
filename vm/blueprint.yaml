@@ -2,7 +2,8 @@ dsl_definitions:
 
   # Reads the VM's IP addresses over SSH through the Endpoint proxy. Runs at
   # install (start) and after a deployment update (update), so the IP
-  # capabilities follow a segment change.
+  # capabilities follow a segment change. Also sets up the service that renews
+  # the VM's management address after a move to another cluster node.
   get_vm_info: &get_vm_info
     implementation: fabric.fabric_plugin.tasks.run_script
     inputs:
@@ -55,6 +56,9 @@ node_templates:
         # Cloud-init only runs at first boot.
         check_drift: *no_drift
 
+  # The Endpoint the proxy uses to reach the VM. On a cluster the VM can move to
+  # another node, so every update looks it up again. No check_drift on purpose:
+  # the update workflow then runs its update every time, before vm_info's.
   proxy_resolver:
     type: dell.nodes.ApplicationModule
     interfaces:
@@ -64,6 +68,12 @@ node_templates:
           executor: central_deployment_agent
           inputs:
             service_tag: { get_input: service_tag }
+        update:
+          implementation: vm/scripts/get_proxy.py
+          executor: central_deployment_agent
+          inputs:
+            service_tag: { get_input: service_tag }
+            vm_ref: { get_attribute: [vm, vm_details, name] }
 
   # Serial ports are set at creation (serial_port can't be updated). Writes
   # runtime properties only, so there is nothing to undo on uninstall.
@@ -135,6 +145,14 @@ node_templates:
     interfaces:
       dell.interfaces.lifecycle:
         start: *get_vm_info
+        # Restarts the VM once, at install, if it can move (see the script).
+        poststart:
+          implementation: vm/scripts/keep_mgmt_nic.py
+          executor: central_deployment_agent
+          inputs:
+            vm_id: { get_attribute: [vm, vm_details, id] }
+            deployment_id: { get_attribute: [vm, deployment_id] }
+            cloud_init_finished: { get_attribute: [SELF, cloud_init_finished] }
         update: *get_vm_info
     relationships:
        - type: dell.relationships.depends_on

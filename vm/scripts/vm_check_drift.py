@@ -13,10 +13,16 @@ update is skipped. Any difference, or anything it can't compare: drift, and
 the plugin updates the VM as before. Read-only.
 """
 import json
+import os
 import re
 from datetime import datetime
 
+import requests
+
 from dell import ctx
+
+GATEWAY = os.getenv("EO_URL", "internal-ingress-gateway.istio-system.svc.cluster.local")
+VMS_URL = "http://{0}/compute/api/v2/vms?search=extra.ece_ref_name:{1}"
 
 UNITS = {"KB": 2**10, "MB": 2**20, "GB": 2**30, "TB": 2**40, "PB": 2**50}
 
@@ -117,6 +123,38 @@ def direct_update_of_managed_vm():
         return False
 
 
+def would_lose_mgmt_nic(client, vm_props):
+    """The reason this VM must not be changed, or None.
+
+    On a cluster, a VM whose first change comes after a move to another node
+    loses its management NIC for good, and no blueprint can reach it again. A
+    VM that was changed once before it moved is safe: by keep_mgmt_nic.py at
+    install, or by an earlier update (the edge-plugin then stored
+    update_vm_config). A VM that moved and came back can't be told apart.
+    """
+    applied = vm_props.get("expected_configuration") or {}
+    ref = (vm_props.get("vm_details") or {}).get("name")
+    created_on = applied.get("location")
+    if vm_props.get("update_vm_config") or not ref or not created_on:
+        return None
+    infos = client.node_instances.list(deployment_id=ctx.deployment.id, node_id="vm_info")
+    if any((i.runtime_properties or {}).get("mgmt_nic_kept") for i in infos):
+        return None
+    response = requests.get(VMS_URL.format(GATEWAY, ref), timeout=30)
+    response.raise_for_status()
+    for record in response.json().get("results") or []:
+        extra = record.get("extra") or {}
+        if extra.get("ece_ref_name") != ref or not extra.get("cluster_id"):
+            continue
+        taps = [(t.get("vmInterface") or {}).get("name") for t in extra.get("tap_interfaces") or []]
+        if extra.get("parent_id") not in (None, created_on) and "MGMT-VNIC" in taps:
+            return (f"This VM moved from node {created_on} to {extra['parent_id']} and was never changed "
+                    "before. Changing it now would remove its management NIC for good (a DDPC 4.4 "
+                    "problem), and blueprints could no longer reach it. Nothing was changed. Update again "
+                    "with the VM's current settings, and deploy a new VM if you need other settings.")
+    return None
+
+
 def main():
     expected = ctx.instance.runtime_properties.get("expected_configuration")
     if not expected:
@@ -142,6 +180,16 @@ def main():
         ctx.returns(None)
         return
     if lines:
+        try:
+            from dell.manager import get_rest_client
+            risk = would_lose_mgmt_nic(get_rest_client(), ctx.instance.runtime_properties)
+        except Exception as err:  # can't tell: update the VM as before
+            ctx.logger.warning(f"vm: could not check whether the VM has moved ({err})")
+            risk = None
+        if risk:
+            ctx.logger.warning(f"vm: update not applied - {risk}")
+            ctx.returns(None)
+            return
         drift(lines)
     else:
         ctx.logger.info("vm: no drift (the VM config is unchanged)")

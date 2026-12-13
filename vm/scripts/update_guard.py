@@ -6,7 +6,9 @@ Refused updates:
   parent starts (it runs while the parent's own update runs) is allowed, and so
   is a user's update that doesn't change the VM: it repairs a deployment left
   in "failed update" (the parent can't heal it while an app is deployed on it);
-- in a standalone deployment, a disk that would shrink (the Endpoint refuses).
+- in a standalone deployment, a disk that would shrink (the Endpoint refuses),
+  or a change that would cost a moved VM its management NIC (see
+  would_lose_mgmt_nic in vm_check_drift.py).
 
 The VM's own check_drift (vm_check_drift.py) leaves the VM alone in these cases.
 This node makes the reason visible: its check_drift reports it as drift, so its
@@ -50,14 +52,28 @@ def updating(client, deployment_id):
                                                 _include=["workflow_id", "status"]))
 
 
+def load_check():
+    """The functions of vm_check_drift.py."""
+    path = ctx.download_resource("vm/scripts/vm_check_drift.py")
+    check = {"__name__": "vm_check_drift"}
+    exec(compile(open(path).read(), path, "exec"), check)
+    return check
+
+
+def mgmt_nic_risk(client):
+    """Why changing this VM would cut it off, or None (also when it won't change)."""
+    if not vm_would_change(client):
+        return None
+    vms = client.node_instances.list(deployment_id=ctx.deployment.id, node_id="vm")
+    return load_check()["would_lose_mgmt_nic"](client, vms[0].runtime_properties or {}) if vms else None
+
+
 def vm_would_change(client):
     """Would this update change the VM? Compares the vm node's properties
     (already evaluated with the update's inputs) with the config the edge-plugin
     last applied, the same way the VM's own check_drift does."""
     try:
-        path = ctx.download_resource("vm/scripts/vm_check_drift.py")
-        check = {"__name__": "vm_check_drift"}
-        exec(compile(open(path).read(), path, "exec"), check)
+        check = load_check()
         node = client.nodes.get(ctx.deployment.id, "vm", evaluate_functions=True)
         vms = client.node_instances.list(deployment_id=ctx.deployment.id, node_id="vm")
         applied = (vms[0].runtime_properties or {}).get("expected_configuration") if vms else None
@@ -107,7 +123,7 @@ def problem():
     if refused:
         return ("Disks can only grow (the Endpoint refuses to shrink them): " + "; ".join(refused)
                 + ". Nothing was changed; update again with sizes at least as large as now.")
-    return None
+    return mgmt_nic_risk(client)
 
 
 def main():

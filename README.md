@@ -12,7 +12,7 @@ This blueprint can be used stand-alone or deployed as a ServiceComponent
 
 Upload this blueprint with the name **`edge-cloudinit-utility-vm`** and the
 **revision equal to its version** (top of `CHANGELOG.md`, also the `version`
-label), for example `1.2.0.0`. Parent blueprints pin the exact revision they
+label), for example `1.3.0.0`. Parent blueprints pin the exact revision they
 were tested with (`Utility VM Blueprint Revision` in edge-cloudinit-linux), so
 uploading a newer revision doesn't change running VMs until their parent is
 updated to it.
@@ -21,10 +21,14 @@ Versions are `MAJOR.MINOR.PATCH.BUILD`. Within a MAJOR the inputs and
 capabilities only grow (MINOR adds, PATCH fixes, BUILD is docs only), so a
 parent built for 1.2 works with any later 1.x revision.
 
+The release page of edge-cloudinit-linux has a package that uploads that
+blueprint and this one together, with the right names and revisions.
+
 ## Compatibility Matrix
 
 | Release | DAP | DDPC | Blueprint version |
 |---|---|---|---|
+| [`1.3.0.0`](https://github.com/tme-tech-ops/edge-cloudinit-utility-vm/releases/tag/1.3.0.0) | 2.1.1.3 | 4.4.0.0 | 1.3.0.0 |
 | [`1.2.0.0`](https://github.com/tme-tech-ops/edge-cloudinit-utility-vm/releases/tag/1.2.0.0) | 2.1.1.0 | 4.3.0.0 | 1.2.0.0 |
 | [`1.1.5.0`](https://github.com/tme-tech-ops/edge-cloudinit-utility-vm/releases/tag/1.1.5.0) | 2.0.0.1 | 4.2.0.0 | 1.1.5.0 |
 
@@ -76,6 +80,40 @@ change on a running VM; everything else is set when the VM is created:
   **Force**: DAP refuses updates of a deployment that others depend on.
 - After a failed update, the deployment keeps the new input values. Run another
   update with the values the VM really has.
+
+## VMs that move between cluster nodes
+
+On a DDPC cluster, a VM with its disks on the shared datastore can move to
+another node. Three things keep it reachable and changeable:
+
+- **Every update looks up the node** the VM runs on, and refreshes the
+  `proxy_target_id` capability.
+- **`mgmt-lease-watch`, a service in the VM,** renews the management address
+  within seconds of a move. Each node gives the VM a different one, and the VM
+  isn't told. The service is set up at install and at every update, without a
+  reboot. It needs systemd-networkd (the Ubuntu default), DHCP on the
+  management interface and passwordless sudo for the VM user. Without them, the
+  VM may be out of reach for up to an hour after a move, and the log says why
+  the service isn't there. Look at it in the VM with
+  `journalctl -u mgmt-lease-watch`.
+- **One update that changes nothing, at install.** On DDPC 4.4, a VM whose
+  first change comes after a move loses its management NIC for good. A VM that
+  was changed once before the move keeps it. This update restarts the VM once,
+  after cloud-init has finished. VMs that can't move don't get it (standalone
+  Endpoint, or a disk on a node's own datastore).
+
+**VMs created by 1.2.0.0 or earlier:**
+
+- Update them to 1.3.0.0 to get the lookup and the service. If the VM has just
+  moved, wait up to an hour first, until it can be reached again.
+- This update doesn't restart the VM, so it doesn't protect the management NIC.
+  Change such a VM once (for example its vCPUs) while it is still on its first
+  node.
+- If it has already moved and was never changed, this blueprint refuses to
+  change it. Deploy a new VM if you need other settings. It can't detect a VM that
+  moved and came back to its first node, so don't change that one either.
+
+Apps on the VM that store the node themselves need their own lookup.
 
 ## Example ServiceComponent definition for an upstream blueprint
 
