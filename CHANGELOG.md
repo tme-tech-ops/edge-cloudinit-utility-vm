@@ -3,6 +3,34 @@
 All notable changes to this blueprint are recorded here. The version is also
 the catalog revision to upload the blueprint as (see the README).
 
+## 1.3.0.0 - 2026-12-13
+
+VMs that move between the nodes of a DDPC cluster. Same input and capability
+names as 1.2.0.0.
+
+- Fixed: after a VM moved to another node, updates couldn't reach it ("Error
+  reading SSH protocol banner"), because the node was stored at install. Every
+  update now looks up the node the VM runs on (`vm/scripts/get_proxy.py`) and
+  refreshes the `proxy_target_id` capability. If the lookup fails, the stored
+  node is used, with a warning.
+- Added: `mgmt-lease-watch`, a small service in the VM. Each node gives the VM
+  a different management address, and the VM isn't told when it moves, so it was
+  out of reach for up to an hour, on the right node too. The service notices
+  the move within seconds and renews the address. It only touches the management
+  interface. `vm/scripts/get_vm_info.sh` sets it up at install and at every
+  update, without a reboot. It needs systemd-networkd and passwordless sudo;
+  without them the VM works as before and the log says why it isn't set up.
+- Added: protection against losing the management NIC. On DDPC 4.4, a VM whose
+  first change (CPU, memory, disk, NIC) comes after a move loses that NIC for
+  good, and no blueprint can reach it any more. One change before the move
+  prevents it. At install, a VM that can move now gets one update that changes
+  nothing, after cloud-init has finished (`vm/scripts/keep_mgmt_nic.py`). **This
+  restarts the new VM once** and adds less than a minute. It never fails an
+  install.
+- Added: an update that would cost a moved VM its management NIC is refused with
+  the reason, and the VM stays as it is. This concerns VMs created by 1.2.0.0 and
+  earlier that moved before they were ever changed.
+
 ## 1.2.0.0 - 2026-10-31
 
 Deployment updates (Day-2). Same input and capability names as 1.1.0.4, so parents

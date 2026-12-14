@@ -67,7 +67,7 @@ labels:
       - environment
   version:
     values:
-      - "1.2.0.0"
+      - "1.3.0.0"
 
 blueprint_labels:
   csys-blueprint-type:
